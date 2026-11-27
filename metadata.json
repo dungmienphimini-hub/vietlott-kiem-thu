@@ -1,0 +1,6 @@
+{
+  "name": "Vietlott Lottery Analyzer",
+  "description": "An interactive statistical analyzer, real-time dataset auto-synchronizer, smart covering wheel engine, and predictor for Vietlott Power 6/55, Power 6/45, Lotto 5/35, and Bingo 18 drawings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
