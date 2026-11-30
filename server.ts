@@ -6,6 +6,7 @@ import { SyncEngine } from "./src/server/syncEngine";
 import { BinaryMultiplexingEngine } from "./src/server/binaryEngine";
 import { ArchetypeRegimeEngine } from "./src/server/archetypeRegimeEngine";
 import { TraditionalLotteryEngine } from "./src/server/traditionalLotteryEngine";
+import { generateLowTierMaxHitPortfolio, generateCoveringWheelUnbiased, generateHighTierConcentratedPortfolio } from "./src/server/coveringEngine";
 import {
   DrawArchetypeCode,
   TraditionalRegion,
@@ -599,102 +600,9 @@ function generateCombinations<T>(arr: T[], k: number): T[][] {
   return result;
 }
 
-// High-performance Combinatorial Covering Wheel Generator
+// High-performance Combinatorial Covering Wheel Generator (Unbiased)
 function generateAbbreviatedCoveringWheelFast(seeds: number[], k: number, targetCount: number) {
-  seeds = Array.from(new Set(seeds)).sort((a, b) => a - b);
-  const N = seeds.length;
-  if (N <= k) {
-    return {
-      tickets: [seeds],
-      pairsCovered: (N * (N - 1)) / 2,
-      totalPairs: (N * (N - 1)) / 2,
-      pairCoveragePercent: 100,
-      tripletsCovered: Math.max(1, (N * (N - 1) * (N - 2)) / 6),
-      totalTriplets: Math.max(1, (N * (N - 1) * (N - 2)) / 6),
-      tripletCoveragePercent: 100
-    };
-  }
-
-  const totalPairs = (N * (N - 1)) / 2;
-  const totalTriplets = Math.max(1, (N * (N - 1) * (N - 2)) / 6);
-
-  let candidatePool = generateCombinations(seeds, k);
-  if (candidatePool.length > 2500) {
-    candidatePool = candidatePool.filter(c => {
-      const odd = c.filter(x => x % 2 === 1).length;
-      return odd >= 1 && odd <= k - 1;
-    });
-    if (candidatePool.length > 2000) {
-      candidatePool = candidatePool.slice(0, 2000);
-    }
-  }
-
-  const selectedTickets: number[][] = [];
-  const coveredPairs = new Set<number>();
-  const coveredTriplets = new Set<string>();
-  const numFreq = new Map<number, number>(seeds.map(s => [s, 0]));
-
-  for (let step = 0; step < targetCount; step++) {
-    let bestTicket: number[] | null = null;
-    let bestScore = -Infinity;
-
-    for (let cIdx = 0; cIdx < candidatePool.length; cIdx++) {
-      const cand = candidatePool[cIdx];
-      let newPairs = 0;
-      for (let i = 0; i < cand.length; i++) {
-        for (let j = i + 1; j < cand.length; j++) {
-          const key = (cand[i] << 8) | cand[j];
-          if (!coveredPairs.has(key)) newPairs++;
-        }
-      }
-
-      let newTriplets = 0;
-      for (let i = 0; i < cand.length; i++) {
-        for (let j = i + 1; j < cand.length; j++) {
-          for (let m = j + 1; m < cand.length; m++) {
-            const key = `${cand[i]}-${cand[j]}-${cand[m]}`;
-            if (!coveredTriplets.has(key)) newTriplets++;
-          }
-        }
-      }
-
-      let avgFreq = 0;
-      for (let i = 0; i < cand.length; i++) avgFreq += (numFreq.get(cand[i]) || 0);
-
-      const score = (newPairs * 12) + (newTriplets * 3) - (avgFreq * 1.8);
-      if (score > bestScore) {
-        bestScore = score;
-        bestTicket = cand;
-      }
-    }
-
-    if (bestTicket) {
-      selectedTickets.push(bestTicket);
-      for (let i = 0; i < bestTicket.length; i++) {
-        numFreq.set(bestTicket[i], (numFreq.get(bestTicket[i]) || 0) + 1);
-        for (let j = i + 1; j < bestTicket.length; j++) {
-          coveredPairs.add((bestTicket[i] << 8) | bestTicket[j]);
-          for (let m = j + 1; m < bestTicket.length; m++) {
-            coveredTriplets.add(`${bestTicket[i]}-${bestTicket[j]}-${bestTicket[m]}`);
-          }
-        }
-      }
-      candidatePool = candidatePool.filter(c => c !== bestTicket);
-    }
-  }
-
-  const pairCoveragePercent = parseFloat(((coveredPairs.size / totalPairs) * 100).toFixed(1));
-  const tripletCoveragePercent = parseFloat(((coveredTriplets.size / totalTriplets) * 100).toFixed(1));
-
-  return {
-    tickets: selectedTickets,
-    pairsCovered: coveredPairs.size,
-    totalPairs,
-    pairCoveragePercent,
-    tripletsCovered: coveredTriplets.size,
-    totalTriplets,
-    tripletCoveragePercent
-  };
+  return generateCoveringWheelUnbiased(seeds, k, targetCount);
 }
 
 // Helper to backtest Abbreviated Wheel tickets against historical dataset
@@ -3607,10 +3515,13 @@ async function startServer() {
     if (targetDrawId && targetDrawId !== "next") {
       const normalizedTarget = String(targetDrawId).replace(/^#/, "").replace(/^0+/, "");
       const idx = fullDataset.findIndex(d => d.id.replace(/^0+/, "") === normalizedTarget);
-      if (idx >= 0 && idx + 1 < fullDataset.length) {
-        targetDrawObj = fullDataset[idx];
-        dataset = fullDataset.slice(idx + 1);
+      if (idx < 0 || idx + 1 >= fullDataset.length) {
+        return res.status(400).json({
+          error: `Không tìm thấy kỳ quay #${targetDrawId} hoặc không đủ dữ liệu quá khứ trước kỳ này để chạy walk-forward.`
+        });
       }
+      targetDrawObj = fullDataset[idx];
+      dataset = fullDataset.slice(idx + 1);
     }
 
     const ticketCount = Math.min(Math.max(parseInt(count as string) || 6, 1), 30);
@@ -3647,6 +3558,360 @@ async function startServer() {
     } = conv;
     const topSpecialList = is535 && coupledSpecialList.length > 0 ? coupledSpecialList : conv.topSpecialList;
     const pattern = calculatePatternAnalysis(dataset, maxNum, is535);
+
+    // ==========================================
+    // CHẾ ĐỘ NÉN CỤM SĂN GIẢI CAO (QUAD COVERING + ANTI-CROWD + KHÓA ĐB TRỌNG TÂM)
+    // ==========================================
+    if (strategy === "high_tier_concentrated" || portfolioMode === "high_tier_concentrated") {
+      const highRes = generateHighTierConcentratedPortfolio({
+        product: product as "power655" | "power645" | "lotto535",
+        maxNum,
+        selectCount,
+        ticketCount,
+        rankedBalls: forwardModel.ballPredictions.map(b => ({ number: b.number, score: b.forwardScore })),
+        specialRanked: topSpecialList,
+        lockedAnchors: validUserAnchors,
+        lockedSpecial: lockedSpecial ? Number(lockedSpecial) : undefined
+      });
+
+      const midVal = Math.floor(maxNum / 2);
+      const hotThreshold = is535 ? 3 : 4;
+      const ganThreshold = is535 ? 8 : product === "power655" ? 12 : 10;
+
+      const highTickets = highRes.tickets.map((item, idx) => {
+        const candidate = item.numbers;
+        const evalRes = evaluateTicket(product, candidate, dataset, item.specialNumber, "DENSE_CLUSTER");
+        const sumVal = candidate.reduce((a, b) => a + b, 0);
+        const oddCnt = candidate.filter(n => n % 2 === 1).length;
+        const evenCnt = candidate.length - oddCnt;
+        const lowCnt = candidate.filter(n => n <= midVal).length;
+        const highCnt = candidate.length - lowCnt;
+        const uniqueDecades = new Set(candidate.map(n => Math.floor(n / 10))).size;
+
+        let hotCnt = 0, warmCnt = 0, coldCnt = 0;
+        candidate.forEach(n => {
+          const ago = overdueMap.get(n) ?? 99;
+          if (ago <= hotThreshold) hotCnt++;
+          else if (ago >= ganThreshold) coldCnt++;
+          else warmCnt++;
+        });
+
+        const repeats = candidate.filter(n => prevDrawNums.includes(n));
+        const neighbors = candidate.filter(n => prevDrawNeighbors.has(n));
+        const notes: string[] = [
+          `Nén cụm ${highRes.metrics.clusterSize} hạt giống [${highRes.clusterSeeds.map(n => n.toString().padStart(2, "0")).join("-")}] — phủ +${item.newQuadsCovered} bộ 4 (Quad) để gom 4-${selectCount} số trúng vào cùng 1 vé.`,
+          is535 && item.specialNumber
+            ? `Thống nhất Số Đặc Biệt trọng tâm #${item.specialNumber.toString().padStart(2, "0")} để tối ưu Giải Nhì (4+ĐB) & Độc Đắc.`
+            : `Điểm Anti-Crowd (tránh trùng đám đông): ${item.antiCrowdScore}/100.`,
+          `Tổng điểm ${sumVal} (${oddCnt}L/${evenCnt}C · ${lowCnt}T/${highCnt}C · ${hotCnt} Nóng / ${warmCnt} Ấm / ${coldCnt} Gan).`
+        ];
+
+        return {
+          id: idx + 1,
+          strategy: "high_tier_concentrated",
+          strategyLabel: `Nén Cụm Săn Cao #${idx + 1} (+${item.newQuadsCovered} bộ 4)`,
+          numbers: candidate,
+          specialNumber: item.specialNumber,
+          qualityScore: Math.max(84, evalRes.score),
+          grade: evalRes.score >= 90 ? "S+" : evalRes.score >= 85 ? "A+" : "A",
+          sum: sumVal,
+          oddEven: `${oddCnt}L / ${evenCnt}C`,
+          highLow: `${lowCnt}T / ${highCnt}C`,
+          tacticalRole: {
+            code: "DENSE_CLUSTER",
+            name: "Nén Cụm Phủ Bộ 4 (Săn Giải Cao)",
+            description: "Thu hẹp hạt giống và phủ bộ 4 (Quad Covering) để gom 4-5 số trúng vào cùng một vé.",
+            badgeColor: "purple",
+            icon: "Crosshair",
+            targetPhenomenon: `Phủ ${highRes.metrics.quadCoveragePercent}% bộ 4 trong cụm ${highRes.metrics.clusterSize} số.`
+          },
+          steppedTier: {
+            level: "TIER_3_JACKPOT_STRIKE",
+            tierIndex: 3,
+            name: "Săn Giải Cao (4-5 Số & Độc Đắc)",
+            targetPrizes: is535 ? "Giải Ba (4/5), Giải Nhì (4+ĐB), Giải Nhất & Độc Đắc" : "Giải Nhì (4/6), Giải Nhất (5/6) & Jackpot",
+            embeddedAnchors: validUserAnchors,
+            expectedHitFloor: `Phủ ${highRes.metrics.uniqueQuadsCovered}/${highRes.metrics.totalClusterQuads} bộ 4 trong cụm`
+          },
+          targetRegime: {
+            code: effectiveRegime,
+            name: regimeMeta.name,
+            shortName: regimeMeta.shortName,
+            badgeColor: regimeMeta.badgeColor,
+            probability: regimeAnalysis.forecast.dominantForecast.probability
+          },
+          thermalProfile: { hotCount: hotCnt, warmCount: warmCnt, coldCount: coldCnt },
+          repeatFromPrevious: { count: repeats.length, numbers: repeats },
+          neighborFromPrevious: { count: neighbors.length, numbers: neighbors },
+          decadeSpread: uniqueDecades,
+          tacticalNotes: notes
+        };
+      });
+
+      const recent100High = dataset.slice(0, Math.min(100, dataset.length));
+      let drawsWithAnyPrizeHigh = 0, tier1High = 0, tier2High = 0, tier3High = 0;
+      let bestDrawMatchHigh: { drawId: string; date: string; matchedCount: number; matchedSpecial: boolean } | null = null;
+
+      recent100High.forEach(draw => {
+        const drawMain = draw.result.slice(0, selectCount);
+        const drawSpec = is535 ? draw.result[5] : product === "power655" ? draw.result[6] : undefined;
+        let wonInThisDraw = false;
+        highTickets.forEach(t => {
+          const matchedCnt = t.numbers.filter(n => drawMain.includes(n)).length;
+          const specHit = drawSpec !== undefined && (is535 ? t.specialNumber === drawSpec : t.numbers.includes(drawSpec));
+          if (!bestDrawMatchHigh || matchedCnt > bestDrawMatchHigh.matchedCount || (matchedCnt === bestDrawMatchHigh.matchedCount && specHit && !bestDrawMatchHigh.matchedSpecial)) {
+            bestDrawMatchHigh = { drawId: draw.id, date: draw.date, matchedCount: matchedCnt, matchedSpecial: specHit };
+          }
+          if (is535) {
+            if (matchedCnt === 5) { tier3High++; wonInThisDraw = true; }
+            else if (matchedCnt === 4) { tier2High++; wonInThisDraw = true; }
+            else if (matchedCnt === 3 || specHit) { tier1High++; wonInThisDraw = true; }
+          } else {
+            if (matchedCnt >= 5 && (matchedCnt === 6 || (product === "power655" && specHit))) { tier3High++; wonInThisDraw = true; }
+            else if (matchedCnt >= 4) { tier2High++; wonInThisDraw = true; }
+            else if (matchedCnt === 3) { tier1High++; wonInThisDraw = true; }
+          }
+        });
+        if (wonInThisDraw) drawsWithAnyPrizeHigh++;
+      });
+
+      const distinctNumbersListHigh = Array.from(new Set(highTickets.flatMap(t => t.numbers))).sort((a, b) => a - b);
+      const latestKnownIdHigh = parseInt(dataset[0]?.id || "1", 10);
+      const predictedDrawIdHigh = targetDrawObj ? targetDrawObj.id : (latestKnownIdHigh + 1).toString().padStart(5, "0");
+
+      return res.json({
+        product,
+        strategy: "high_tier_concentrated",
+        portfolioMode: "high_tier_concentrated",
+        totalGenerated: highTickets.length,
+        regimeForecast: regimeAnalysis.forecast,
+        momentumAnalysis: regimeAnalysis.momentumAnalysis,
+        portfolioMetrics: {
+          totalDistinctNumbers: distinctNumbersListHigh.length,
+          coveragePercent: parseFloat(((distinctNumbersListHigh.length / maxNum) * 100).toFixed(1)),
+          dispersionEntropy: Math.min(100, Math.round(highRes.metrics.quadCoveragePercent)),
+          satelliteHedgeCount: 0,
+          asymmetricCount: 0,
+          coreHarmonicCount: 0,
+          momentumCount: 0,
+          denseClusterCount: highTickets.length,
+          resilienceScore: Math.min(99, Math.round(highRes.metrics.avgAntiCrowdScore)),
+          distinctNumbersList: distinctNumbersListHigh,
+          highTierMetrics: highRes.metrics,
+          defenseReport: [
+            `Cụm hạt giống nén (${highRes.metrics.clusterSize} số): [${highRes.clusterSeeds.map(n => n.toString().padStart(2, "0")).join(" - ")}].`,
+            `Phủ bộ 4 (Quad Covering): ${highRes.metrics.uniqueQuadsCovered}/${highRes.metrics.totalClusterQuads} bộ 4 (${highRes.metrics.quadCoveragePercent}%) · Điểm Anti-Crowd TB: ${highRes.metrics.avgAntiCrowdScore}/100.`,
+            is535 ? `Khóa Số Đặc Biệt trọng tâm: [${highRes.metrics.concentratedSpecials.map(s => s.toString().padStart(2, "0")).join(", ")}].` : `Tối ưu hội tụ 4-6 số trúng vào cùng một vé.`
+          ],
+          activeAnchors: validUserAnchors,
+          anchorSpecial: highRes.metrics.concentratedSpecials[0],
+          topConvergenceAnchors: topAnchors.slice(0, 10),
+          historicalPortfolioBacktest: {
+            drawsTested: recent100High.length,
+            drawsWithAnyPrize: drawsWithAnyPrizeHigh,
+            winRatePercent: parseFloat(((drawsWithAnyPrizeHigh / Math.max(1, recent100High.length)) * 100).toFixed(1)),
+            tier1CapitalHits: tier1High,
+            tier2MidPrizeHits: tier2High,
+            tier3JackpotHits: tier3High,
+            bestDrawMatch: bestDrawMatchHigh
+          }
+        },
+        tickets: highTickets,
+        targetDrawInfo: {
+          predictedDrawId: predictedDrawIdHigh,
+          basedOnLatestDrawId: dataset[0]?.id || "",
+          basedOnLatestDrawDate: dataset[0]?.date || "",
+          basedOnLatestDrawResult: dataset[0]?.result || [],
+          isHistoricalWalkForward: !!targetDrawObj,
+          actualResult: targetDrawObj ? targetDrawObj.result : undefined
+        },
+        recentDraws: fullDataset.slice(0, 12).map(d => ({
+          id: d.id,
+          date: d.date,
+          period: d.period,
+          result: d.result
+        }))
+      });
+    }
+
+    // ==========================================
+    // CHẾ ĐỘ TỐI ĐA HÓA TỶ LỆ TRÚNG GIẢI THẤP (TRIPLET-MAX COVERING & SPECIAL-BALL SPANNING)
+    // ==========================================
+    if (strategy === "low_tier_max_hit" || portfolioMode === "low_tier_max_hit") {
+      const coveringRes = generateLowTierMaxHitPortfolio({
+        product: product as "power655" | "power645" | "lotto535",
+        maxNum,
+        selectCount,
+        ticketCount,
+        rankedBalls: forwardModel.ballPredictions.map(b => ({ number: b.number, score: b.forwardScore })),
+        specialRanked: topSpecialList,
+        lockedAnchors: validUserAnchors,
+        lockedSpecial: lockedSpecial ? Number(lockedSpecial) : undefined,
+        avgSum: pattern.avgSum
+      });
+
+      const midVal = Math.floor(maxNum / 2);
+      const hotThreshold = is535 ? 3 : 4;
+      const ganThreshold = is535 ? 8 : product === "power655" ? 12 : 10;
+
+      const coveringTickets = coveringRes.tickets.map((item, idx) => {
+        const candidate = item.numbers;
+        const evalRes = evaluateTicket(product, candidate, dataset, item.specialNumber, "SATELLITE_HEDGE");
+        const sumVal = candidate.reduce((a, b) => a + b, 0);
+        const oddCnt = candidate.filter(n => n % 2 === 1).length;
+        const evenCnt = candidate.length - oddCnt;
+        const lowCnt = candidate.filter(n => n <= midVal).length;
+        const highCnt = candidate.length - lowCnt;
+        const uniqueDecades = new Set(candidate.map(n => Math.floor(n / 10))).size;
+
+        let hotCnt = 0, warmCnt = 0, coldCnt = 0;
+        candidate.forEach(n => {
+          const ago = overdueMap.get(n) ?? 99;
+          if (ago <= hotThreshold) hotCnt++;
+          else if (ago >= ganThreshold) coldCnt++;
+          else warmCnt++;
+        });
+
+        const repeats = candidate.filter(n => prevDrawNums.includes(n));
+        const neighbors = candidate.filter(n => prevDrawNeighbors.has(n));
+        const notes: string[] = [
+          `Phủ mới +${item.uniqueTripletsAdded} bộ ba phân biệt & +${item.uniquePairsAdded} cặp số (trùng tối đa với vé trước: ${item.maxOverlapWithPrior} số).`,
+          is535 && item.specialNumber
+            ? `Phủ Số Đặc Biệt #${item.specialNumber.toString().padStart(2, "0")} — tăng xác suất trúng Giải Khuyến Khích & giải +ĐB.`
+            : `Tối ưu phủ không gian bộ ba (Triplet Packing) để tối đa hóa tỷ lệ trúng Giải Ba (3/${selectCount}).`,
+          `Tổng điểm ${sumVal} (${oddCnt}L/${evenCnt}C · ${lowCnt}T/${highCnt}C · ${hotCnt} Nóng / ${warmCnt} Ấm / ${coldCnt} Gan).`
+        ];
+
+        return {
+          id: idx + 1,
+          strategy: "low_tier_max_hit",
+          strategyLabel: `Phủ Giải Thấp #${idx + 1} (+${item.uniqueTripletsAdded} bộ 3)`,
+          numbers: candidate,
+          specialNumber: item.specialNumber,
+          qualityScore: Math.max(82, evalRes.score),
+          grade: evalRes.score >= 90 ? "S+" : evalRes.score >= 84 ? "A+" : "A",
+          sum: sumVal,
+          oddEven: `${oddCnt}L / ${evenCnt}C`,
+          highLow: `${lowCnt}T / ${highCnt}C`,
+          tacticalRole: {
+            code: "SATELLITE_HEDGE",
+            name: "Phủ Bộ Ba Chống Trùng Lặp",
+            description: "Tối đa hóa số bộ ba phân biệt để nâng cao xác suất có vé trúng giải thấp mỗi kỳ.",
+            badgeColor: "emerald",
+            icon: "Shield",
+            targetPhenomenon: `Phủ ${coveringRes.metrics.tripletEfficiencyPercent}% bộ ba tối đa (${coveringRes.metrics.uniqueTriplets}/${coveringRes.metrics.maxPossibleTriplets}).`
+          },
+          steppedTier: {
+            level: "TIER_1_CAPITAL_GUARD",
+            tierIndex: 1,
+            name: "Tối Ưu Tỷ Lệ Trúng Giải Thấp",
+            targetPrizes: is535 ? "Giải Khuyến Khích, Giải Năm (3/5) & Giải Tư" : "Giải Ba (3/6) & Giải Nhì (4/6)",
+            embeddedAnchors: validUserAnchors,
+            expectedHitFloor: `Xác suất có giải lý thuyết ~${coveringRes.metrics.theoreticalDrawWinProbPercent}%/kỳ`
+          },
+          targetRegime: {
+            code: effectiveRegime,
+            name: regimeMeta.name,
+            shortName: regimeMeta.shortName,
+            badgeColor: regimeMeta.badgeColor,
+            probability: regimeAnalysis.forecast.dominantForecast.probability
+          },
+          thermalProfile: { hotCount: hotCnt, warmCount: warmCnt, coldCount: coldCnt },
+          repeatFromPrevious: { count: repeats.length, numbers: repeats },
+          neighborFromPrevious: { count: neighbors.length, numbers: neighbors },
+          decadeSpread: uniqueDecades,
+          tacticalNotes: notes
+        };
+      });
+
+      const recent100Cov = dataset.slice(0, Math.min(100, dataset.length));
+      let drawsWithAnyPrizeCov = 0;
+      let tier1HitsCov = 0;
+      let tier2HitsCov = 0;
+      let tier3HitsCov = 0;
+      let bestDrawMatchCov: { drawId: string; date: string; matchedCount: number; matchedSpecial: boolean } | null = null;
+
+      recent100Cov.forEach(draw => {
+        const drawMain = draw.result.slice(0, selectCount);
+        const drawSpec = is535 ? draw.result[5] : product === "power655" ? draw.result[6] : undefined;
+        let wonInThisDraw = false;
+        coveringTickets.forEach(t => {
+          const matchedCnt = t.numbers.filter(n => drawMain.includes(n)).length;
+          const specHit = drawSpec !== undefined && (is535 ? t.specialNumber === drawSpec : t.numbers.includes(drawSpec));
+          if (!bestDrawMatchCov || matchedCnt > bestDrawMatchCov.matchedCount || (matchedCnt === bestDrawMatchCov.matchedCount && specHit && !bestDrawMatchCov.matchedSpecial)) {
+            bestDrawMatchCov = { drawId: draw.id, date: draw.date, matchedCount: matchedCnt, matchedSpecial: specHit };
+          }
+          if (is535) {
+            if (matchedCnt === 5) { tier3HitsCov++; wonInThisDraw = true; }
+            else if (matchedCnt === 4) { tier2HitsCov++; wonInThisDraw = true; }
+            else if (matchedCnt === 3 || specHit) { tier1HitsCov++; wonInThisDraw = true; }
+          } else {
+            if (matchedCnt >= 5 && (matchedCnt === 6 || (product === "power655" && specHit))) { tier3HitsCov++; wonInThisDraw = true; }
+            else if (matchedCnt >= 4) { tier2HitsCov++; wonInThisDraw = true; }
+            else if (matchedCnt === 3) { tier1HitsCov++; wonInThisDraw = true; }
+          }
+        });
+        if (wonInThisDraw) drawsWithAnyPrizeCov++;
+      });
+
+      const distinctNumbersListCov = Array.from(new Set(coveringTickets.flatMap(t => t.numbers))).sort((a, b) => a - b);
+      const latestKnownIdCov = parseInt(dataset[0]?.id || "1", 10);
+      const predictedDrawIdCov = targetDrawObj ? targetDrawObj.id : (latestKnownIdCov + 1).toString().padStart(5, "0");
+
+      return res.json({
+        product,
+        strategy: "low_tier_max_hit",
+        portfolioMode: "low_tier_max_hit",
+        totalGenerated: coveringTickets.length,
+        regimeForecast: regimeAnalysis.forecast,
+        momentumAnalysis: regimeAnalysis.momentumAnalysis,
+        portfolioMetrics: {
+          totalDistinctNumbers: coveringRes.metrics.distinctNumbersCount,
+          coveragePercent: coveringRes.metrics.drumCoveragePercent,
+          dispersionEntropy: Math.min(100, Math.round(coveringRes.metrics.tripletEfficiencyPercent)),
+          satelliteHedgeCount: coveringTickets.length,
+          asymmetricCount: 0,
+          coreHarmonicCount: 0,
+          momentumCount: 0,
+          denseClusterCount: 0,
+          resilienceScore: Math.min(99, Math.round(coveringRes.metrics.tripletEfficiencyPercent)),
+          distinctNumbersList: distinctNumbersListCov,
+          coveringMetrics: coveringRes.metrics,
+          defenseReport: [
+            `Phủ bộ ba chống trùng lặp: Đạt ${coveringRes.metrics.uniqueTriplets}/${coveringRes.metrics.maxPossibleTriplets} bộ ba phân biệt (${coveringRes.metrics.tripletEfficiencyPercent}% hiệu suất tổ hợp).`,
+            `Độ phủ lồng cầu: ${coveringRes.metrics.distinctNumbersCount}/${maxNum} số (${coveringRes.metrics.drumCoveragePercent}%)${is535 ? ` · Phủ ${coveringRes.metrics.distinctSpecialCount}/12 Số Đặc Biệt` : ""}.`,
+            `Xác suất có vé trúng giải lý thuyết: ~${coveringRes.metrics.theoreticalDrawWinProbPercent}% mỗi kỳ · Thực nghiệm 100 kỳ gần nhất: ${drawsWithAnyPrizeCov}/${recent100Cov.length} kỳ có giải.`
+          ],
+          activeAnchors: validUserAnchors,
+          anchorSpecial: lockedSpecial ? Number(lockedSpecial) : undefined,
+          topConvergenceAnchors: topAnchors.slice(0, 10),
+          historicalPortfolioBacktest: {
+            drawsTested: recent100Cov.length,
+            drawsWithAnyPrize: drawsWithAnyPrizeCov,
+            winRatePercent: parseFloat(((drawsWithAnyPrizeCov / Math.max(1, recent100Cov.length)) * 100).toFixed(1)),
+            tier1CapitalHits: tier1HitsCov,
+            tier2MidPrizeHits: tier2HitsCov,
+            tier3JackpotHits: tier3HitsCov,
+            bestDrawMatch: bestDrawMatchCov
+          }
+        },
+        tickets: coveringTickets,
+        targetDrawInfo: {
+          predictedDrawId: predictedDrawIdCov,
+          basedOnLatestDrawId: dataset[0]?.id || "",
+          basedOnLatestDrawDate: dataset[0]?.date || "",
+          basedOnLatestDrawResult: dataset[0]?.result || [],
+          isHistoricalWalkForward: !!targetDrawObj,
+          actualResult: targetDrawObj ? targetDrawObj.result : undefined
+        },
+        recentDraws: fullDataset.slice(0, 12).map(d => ({
+          id: d.id,
+          date: d.date,
+          period: d.period,
+          result: d.result
+        }))
+      });
+    }
 
     const activeAnchors: number[] = [...validUserAnchors];
     for (const num of fiveBridgeCore6) {
@@ -4651,7 +4916,7 @@ async function startServer() {
           "Không gian mẫu Power 6/55 lên đến 28.989.675 tổ hợp, quy định trúng vé đơn từ 3 số (Giải Ba = 50.000đ, Giải Nhì = 500.000đ, Giải Nhất = 40.000.000đ).",
           "Bao 5 có tần suất trúng cao gấp gần 4 lần Bao 7 (7.78% vs 2.31%) vì chỉ cần trúng 2 số là nổ ngay 4 Giải Ba (200k).",
           "Bao 8 là điểm sinh lời tối ưu: Trúng 3 số nhận 500.000đ (dương vốn 220.000đ so với giá vé 280.000đ).",
-          "Thuật toán Gershgorin Network + Markov Momentum giúp nâng xác suất trúng thêm +7.6% đến +10.6% so với bốc ngẫu nhiên."
+          "Thuật toán Gershgorin Network + Markov Momentum hỗ trợ lọc cấu trúc vé theo phân phối lịch sử; lưu ý các kỳ quay xổ số là độc lập nên không đảm bảo vượt xác suất ngẫu nhiên dài hạn (kiểm thử walk-forward 200 kỳ đạt ROI -94.6%)."
         ]
       },
       power645: {
@@ -4872,7 +5137,7 @@ async function startServer() {
           "Lotto 5/35 là sản phẩm có HIỆU QUẢ CHƠI BAO VƯỢT TRỘI NHẤT nhờ không gian chỉ 35 quả bóng (tổng C(35, 5) = 324.632 tổ hợp).",
           "Cơ cấu giải 5/35 gồm 7 hạng giải: Độc Đắc (5+1 ĐB), Nhất (5 số), Nhì (4+1 ĐB - 5tr), Ba (4 số - 500k), Tư (3+1 ĐB - 100k), Năm (3 số - 30k) và Khuyến Khích (1 ĐB - 10k).",
           "Khác với 6/55 và 6/45 (cần trùng 3 số mới có giải Ba), ở 5/35 chỉ cần trúng 4 số đã đạt Giải Ba (500k), trúng 3 số chính là Giải Năm (30k), và chỉ cần trúng Số Đặc Biệt là đã có Giải Khuyến Khích 10k hoàn vốn vé.",
-          "Khi kết hợp Bao Bóng Đặc Biệt (2-3 bóng), tỷ lệ trúng tăng đột biến từ 7.9% lên tới 11.55% - 17.97% (vượt trội +40% đến +52% so với chọn ngẫu nhiên)."
+          "Khi kết hợp Bao Bóng Đặc Biệt (2-3 bóng), tỷ lệ trúng tăng theo số lượng vé kết hợp (từ ~8% lên ~11.5% - 18%), lưu ý đây là hiệu ứng tăng số tổ hợp mua chứ không phải vượt xác suất ngẫu nhiên trên mỗi vé đơn."
         ]
       }
     };

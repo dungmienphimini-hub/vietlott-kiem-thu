@@ -108,7 +108,7 @@ export const JackpotHunterView: React.FC<JackpotHunterViewProps> = ({
   const [soloTickets, setSoloTickets] = useState<TicketPrediction[]>([]);
   const [targetRegime, setTargetRegime] = useState<string>(initialRegime || "auto_forecast");
   const [forecastInfo, setForecastInfo] = useState<UpcomingRegimeForecast | null>(null);
-  const [portfolioMode, setPortfolioMode] = useState<"barbell" | "pure_gaussian">("barbell");
+  const [portfolioMode, setPortfolioMode] = useState<"low_tier_max_hit" | "high_tier_concentrated" | "barbell" | "pure_gaussian">("low_tier_max_hit");
   const [portfolioMetrics, setPortfolioMetrics] = useState<BarbellPortfolioMetrics | null>(null);
 
   // Multi-Factor Convergence Anchors & Interactive Lock State
@@ -202,7 +202,14 @@ export const JackpotHunterView: React.FC<JackpotHunterViewProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          strategy: portfolioMode === "barbell" ? "barbell_portfolio" : "ai_adaptive",
+          strategy:
+            portfolioMode === "low_tier_max_hit"
+              ? "low_tier_max_hit"
+              : portfolioMode === "high_tier_concentrated"
+              ? "high_tier_concentrated"
+              : portfolioMode === "barbell"
+              ? "barbell_portfolio"
+              : "ai_adaptive",
           count: soloCount,
           targetRegime,
           portfolioMode,
@@ -615,11 +622,33 @@ export const JackpotHunterView: React.FC<JackpotHunterViewProps> = ({
               <label className="text-xs font-semibold text-slate-300 block mb-1.5">
                 Chế Độ Phân Bổ:
               </label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPortfolioMode("low_tier_max_hit")}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                    portfolioMode === "low_tier_max_hit"
+                      ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
+                      : "bg-slate-950 text-slate-400 border-slate-800"
+                  }`}
+                >
+                  Phủ Giải Thấp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPortfolioMode("high_tier_concentrated")}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                    portfolioMode === "high_tier_concentrated"
+                      ? "bg-purple-500/20 text-purple-300 border-purple-500/50"
+                      : "bg-slate-950 text-slate-400 border-slate-800"
+                  }`}
+                >
+                  Nén Cụm Săn Cao
+                </button>
                 <button
                   type="button"
                   onClick={() => setPortfolioMode("barbell")}
-                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  className={`py-2 px-2 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
                     portfolioMode === "barbell"
                       ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
                       : "bg-slate-950 text-slate-400 border-slate-800"
@@ -630,7 +659,7 @@ export const JackpotHunterView: React.FC<JackpotHunterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPortfolioMode("pure_gaussian")}
-                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  className={`py-2 px-2 rounded-xl text-[11px] font-semibold border transition-colors whitespace-nowrap ${
                     portfolioMode === "pure_gaussian"
                       ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
                       : "bg-slate-950 text-slate-400 border-slate-800"

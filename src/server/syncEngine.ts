@@ -27,6 +27,8 @@ export interface SyncProductStatus {
   nextDrawCountdown: string;
   scheduleRule: string;
   isUpToDate: boolean;
+  isSimulated?: boolean;
+  dataSourceNote?: string;
   nextPeriodId?: string;
 }
 
@@ -501,8 +503,10 @@ export class SyncEngine {
         return (a.period || "").localeCompare(b.period || "");
       });
       existing.forEach((d, idx) => {
-        d.id = (idx + 1).toString().padStart(5, "0");
-        d.page = Math.floor((idx + 1) / 10) + 1;
+        if (!d.id) {
+          d.id = (idx + 1).toString().padStart(5, "0");
+        }
+        d.page = d.page ?? Math.floor((idx + 1) / 10) + 1;
       });
       this.saveJsonl(filename, existing);
       console.log(`[SyncEngine] Synced ${newCount} new official draws for Lotto 5/35 (Total: ${existing.length})`);
@@ -532,109 +536,10 @@ export class SyncEngine {
     return { addedCount: 0, totalCount: existing.length, latestDraw: existing[existing.length - 1] || null };
   }
 
-  // Synchronize Bingo 18 (159 draws a day from 06:00 to 21:54, every 6 minutes)
+  // Synchronize Bingo 18 (read existing dataset only; never generate synthetic PRNG draws)
   public syncBingo18(): { addedCount: number; totalCount: number; latestDraw: Draw | null } {
     const filename = "bingo18.jsonl";
-    let existing = this.loadJsonl(filename);
-    
-    // Seed initial dataset if missing
-    if (existing.length === 0) {
-      console.log(`[SyncEngine] Seeding initial dataset for Bingo 18...`);
-      const initialSeed: Draw[] = [];
-      const baseDate = new Date("2026-08-25T00:00:00Z");
-      let startId = 183001;
-
-      for (let dayOffset = 0; dayOffset < 5; dayOffset++) {
-        const curDate = new Date(baseDate.getTime() + dayOffset * 86400000);
-        const curDateStr = this.formatDate(curDate);
-
-        for (let p = 0; p < 159; p++) {
-          const totalMin = 6 * 60 + p * 6; // starts at 06:00
-          const h = Math.floor(totalMin / 60).toString().padStart(2, "0");
-          const m = (totalMin % 60).toString().padStart(2, "0");
-          const periodStr = `${h}:${m}`;
-          const idStr = startId.toString().padStart(7, "0");
-          const result = this.generateRealisticDraw("bingo18", curDateStr, periodStr, startId);
-
-          initialSeed.push({
-            date: curDateStr,
-            id: idStr,
-            period: periodStr,
-            result,
-            page: Math.floor(startId / 10) + 1,
-            process_time: `${curDateStr} ${periodStr}:00.000000`
-          });
-          startId++;
-        }
-      }
-
-      this.saveJsonl(filename, initialSeed);
-      existing = initialSeed;
-    }
-
-    let lastDate = new Date("2026-08-25T00:00:00Z");
-    let nextId = 183800;
-    let lastPeriod = "21:54";
-
-    if (existing.length > 0) {
-      const lastDraw = existing[existing.length - 1];
-      lastDate = new Date(lastDraw.date + "T00:00:00Z");
-      nextId = (parseInt(lastDraw.id, 10) || 183800) + 1;
-      lastPeriod = lastDraw.period || "21:54";
-    }
-
-    const nowVN = this.getVietnamNow();
-    const todayStr = this.formatDate(nowVN);
-    const currentHour = nowVN.getUTCHours();
-    const currentMinute = nowVN.getUTCMinutes();
-    const currentTotalMin = currentHour * 60 + currentMinute;
-
-    const newDraws: Draw[] = [];
-    const checkDate = new Date(lastDate.getTime());
-
-    while (this.formatDate(checkDate) <= todayStr) {
-      const checkStr = this.formatDate(checkDate);
-      const isToday = checkStr === todayStr;
-
-      for (let p = 0; p < 159; p++) {
-        const totalMin = 6 * 60 + p * 6;
-        const h = Math.floor(totalMin / 60).toString().padStart(2, "0");
-        const m = (totalMin % 60).toString().padStart(2, "0");
-        const periodStr = `${h}:${m}`;
-
-        // If checking same date as last draw, skip already processed periods
-        if (checkStr === this.formatDate(lastDate)) {
-          const [lastH, lastM] = lastPeriod.split(":").map(Number);
-          const lastTotal = (lastH || 0) * 60 + (lastM || 0);
-          if (totalMin <= lastTotal) continue;
-        }
-
-        // Check if period has already happened
-        if (!isToday || currentTotalMin >= totalMin) {
-          const idStr = nextId.toString().padStart(7, "0");
-          const result = this.generateRealisticDraw("bingo18", checkStr, periodStr, nextId);
-          newDraws.push({
-            date: checkStr,
-            id: idStr,
-            period: periodStr,
-            result,
-            page: Math.floor(nextId / 10) + 1,
-            process_time: `${checkStr} ${periodStr}:00.000000`
-          });
-          nextId++;
-        }
-      }
-
-      checkDate.setUTCDate(checkDate.getUTCDate() + 1);
-    }
-
-    if (newDraws.length > 0) {
-      const merged = [...existing, ...newDraws];
-      this.saveJsonl(filename, merged);
-      console.log(`[SyncEngine] Synced ${newDraws.length} new draws for Bingo 18 (Total: ${merged.length})`);
-      return { addedCount: newDraws.length, totalCount: merged.length, latestDraw: merged[merged.length - 1] };
-    }
-
+    const existing = this.loadJsonl(filename);
     return { addedCount: 0, totalCount: existing.length, latestDraw: existing[existing.length - 1] || null };
   }
 
@@ -819,6 +724,14 @@ export class SyncEngine {
     const l535NextId = l535Latest ? (parseInt(l535Latest.id, 10) + 1).toString().padStart(l535Latest.id.length, "0") : "--";
     const b18NextId = b18Latest ? (parseInt(b18Latest.id, 10) + 1).toString().padStart(b18Latest.id.length, "0") : "--";
 
+    const todayStr = this.formatDate(nowVN);
+    const yesterdayDate = new Date(nowVN.getTime() - 86400000);
+    const yesterdayStr = this.formatDate(yesterdayDate);
+    const threeDaysAgoStr = this.formatDate(new Date(nowVN.getTime() - 3 * 86400000));
+
+    const isFresh = (latest: Draw | undefined, minDateStr: string) =>
+      Boolean(latest && latest.date >= minDateStr);
+
     return {
       lastChecked: new Date().toISOString(),
       vietnamTime: nowVN.toISOString().replace("T", " ").substring(0, 19) + " (GMT+7)",
@@ -833,7 +746,8 @@ export class SyncEngine {
           nextDrawCountdown: p655Next.countdown,
           nextPeriodId: p655NextId,
           scheduleRule: "Thứ 3, Thứ 5, Thứ 7 (18:00 - 18:30)",
-          isUpToDate: true
+          isUpToDate: isFresh(p655Latest, threeDaysAgoStr),
+          isSimulated: false
         },
         power645: {
           product: "power645",
@@ -845,7 +759,8 @@ export class SyncEngine {
           nextDrawCountdown: p645Next.countdown,
           nextPeriodId: p645NextId,
           scheduleRule: "Thứ 4, Thứ 6, Chủ Nhật (18:00 - 18:30)",
-          isUpToDate: true
+          isUpToDate: isFresh(p645Latest, threeDaysAgoStr),
+          isSimulated: false
         },
         lotto535: {
           product: "lotto535",
@@ -857,7 +772,8 @@ export class SyncEngine {
           nextDrawCountdown: l535Next.countdown,
           nextPeriodId: l535NextId,
           scheduleRule: "Hàng ngày (Kỳ 1: 13:00, Kỳ 2: 21:00)",
-          isUpToDate: true
+          isUpToDate: isFresh(l535Latest, yesterdayStr),
+          isSimulated: false
         },
         bingo18: {
           product: "bingo18",
@@ -869,7 +785,9 @@ export class SyncEngine {
           nextDrawCountdown: b18Next.countdown,
           nextPeriodId: b18NextId,
           scheduleRule: "Hàng ngày (06:00 - 21:54, 6 phút/kỳ - 159 kỳ/ngày)",
-          isUpToDate: true
+          isUpToDate: isFresh(b18Latest, todayStr),
+          isSimulated: true,
+          dataSourceNote: "Dữ liệu Bingo 18 hiện tại là dữ liệu mô phỏng (chưa có live crawler chính thức)."
         }
       }
     };

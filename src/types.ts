@@ -146,6 +146,8 @@ export interface DashboardStats {
 }
 
 export type PredictStrategyType = 
+  | "low_tier_max_hit"
+  | "high_tier_concentrated"
   | "ai_adaptive" 
   | "barbell_portfolio"
   | "momentum_wave" 
